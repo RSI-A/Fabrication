@@ -185,7 +185,67 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   .gor { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:12px; margin:14px 0 0; } .gor::before, .gor::after { content:""; flex:1; height:1px; background:var(--line); }
   @media (max-width:480px) { .cloudbar { padding:6px 12px; } }
 </style>
-<script src="https://alcdn.msauth.net/browser/2.38.3/js/msal-browser.min.js"></script>
+<script>
+/* Built-in Microsoft sign-in (OAuth 2.0 + PKCE) – no external library needed. */
+(function () {
+  const LS = localStorage, K = 'rsiAuth', V = 'rsiPkce';
+  const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const rnd = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
+  const jwt = t => { try { return JSON.parse(decodeURIComponent(escape(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { return {}; } };
+  function PCA(cfg) { this.c = cfg.auth; this.base = this.c.authority.replace(/\/$/, '') + '/oauth2/v2.0/'; }
+  const scopeStr = sc => [...new Set(['openid', 'profile', 'offline_access'].concat(sc || []))].join(' ');
+  PCA.prototype.initialize = async function () {};
+  PCA.prototype._load = () => { try { return JSON.parse(LS.getItem(K)) || null; } catch (e) { return null; } };
+  PCA.prototype._save = function (j) {
+    const old = this._load() || {};
+    const idc = j.id_token ? jwt(j.id_token) : old.claims || {};
+    const st = { at: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000, rt: j.refresh_token || old.rt, claims: idc };
+    LS.setItem(K, JSON.stringify(st)); return st;
+  };
+  PCA.prototype._acct = st => st && st.claims ? { name: st.claims.name, username: st.claims.preferred_username || st.claims.upn || '' } : null;
+  PCA.prototype.getAllAccounts = function () { const a = this._acct(this._load()); return a ? [a] : []; };
+  PCA.prototype.loginRedirect = async function (req) {
+    const ver = rnd(48), state = rnd(16);
+    const ch = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ver)));
+    sessionStorage.setItem(V, JSON.stringify({ ver, state })); LS.setItem(V, JSON.stringify({ ver, state }));
+    const p = new URLSearchParams({ client_id: this.c.clientId, response_type: 'code', redirect_uri: this.c.redirectUri,
+      response_mode: 'query', scope: scopeStr(req && req.scopes), state, code_challenge: ch, code_challenge_method: 'S256' });
+    if (req && req.prompt) p.set('prompt', req.prompt);
+    const hint = this.getAllAccounts()[0]; if (hint && hint.username && !(req && req.prompt)) p.set('login_hint', hint.username);
+    location.assign(this.base + 'authorize?' + p);
+  };
+  PCA.prototype.acquireTokenRedirect = function (req) { return this.loginRedirect({ scopes: req.scopes }); };
+  PCA.prototype._token = async function (body) {
+    const r = await fetch(this.base + 'token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(Object.assign({ client_id: this.c.clientId, redirect_uri: this.c.redirectUri }, body)) });
+    const j = await r.json(); if (!r.ok) { const e = new Error(j.error_description || j.error || 'token error'); e.errorMessage = e.message; throw e; }
+    return this._save(j);
+  };
+  PCA.prototype.handleRedirectPromise = async function () {
+    const q = new URLSearchParams(location.search);
+    if (!q.get('code') && !q.get('error')) return null;
+    history.replaceState(null, '', location.pathname + '#/');
+    if (q.get('error')) { const e = new Error((q.get('error_description') || q.get('error')).split('\n')[0]); e.errorMessage = e.message; throw e; }
+    let saved = null; try { saved = JSON.parse(sessionStorage.getItem(V) || LS.getItem(V)); } catch (e) {}
+    sessionStorage.removeItem(V); LS.removeItem(V);
+    if (!saved || saved.state !== q.get('state')) throw new Error('Sign-in state mismatch – please try again.');
+    const st = await this._token({ grant_type: 'authorization_code', code: q.get('code'), code_verifier: saved.ver, scope: scopeStr(['User.Read', 'Files.ReadWrite.All']) });
+    return { account: this._acct(st) };
+  };
+  PCA.prototype.acquireTokenSilent = async function (req) {
+    const st = this._load(); if (!st) throw new Error('no session');
+    if (st.at && Date.now() < st.exp) return { accessToken: st.at };
+    if (!st.rt) throw new Error('expired');
+    try { return { accessToken: (await this._token({ grant_type: 'refresh_token', refresh_token: st.rt, scope: scopeStr(req.scopes) })).at }; }
+    catch (e) { LS.setItem(K, JSON.stringify(Object.assign(st, { at: '', rt: '' }))); throw e; }
+  };
+  PCA.prototype.logoutRedirect = function (o) {
+    LS.removeItem(K);
+    location.assign(this.base + 'logout?post_logout_redirect_uri=' + encodeURIComponent(o.postLogoutRedirectUri));
+  };
+  window.msal = { PublicClientApplication: PCA };
+})();
+</script>
 </head>
 <body class="ro locked">
 <header class="top">
@@ -910,7 +970,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     if (cloud.msal.initialize) await cloud.msal.initialize();
     let r = null;
     try { r = await cloud.msal.handleRedirectPromise(); } catch (e) { cloud.gateMsg = 'Microsoft sign-in failed: ' + (e.errorMessage || e.message || e); }
-    if (/^#(code|error|state)=/.test(location.hash)) history.replaceState(null, '', location.pathname + '#/');
+    
     cloud.account = (r && r.account) || cloud.msal.getAllAccounts()[0] || null;
     return !!cloud.account;
   }
