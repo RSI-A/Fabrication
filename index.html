@@ -176,7 +176,16 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   .xsub { font-size:11px; font-weight:400; opacity:.85; }
   @media (max-width:420px) { .xbtns { grid-template-columns:1fr; } #dlgItem .grid2 { grid-template-columns:1fr; } }
   [hidden] { display:none !important; }
+  .cloudbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; padding:6px 24px; background:var(--soft); border-bottom:1px solid var(--line); font-size:12.5px; color:var(--muted); }
+  .cloudbar b { color:var(--text); font-weight:600; }
+  .cdot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#9aa5b5; margin-right:6px; vertical-align:middle; }
+  .cdot.ok { background:#2e7d32; } .cdot.busy { background:#f0a800; } .cdot.bad { background:#d32f2f; }
+  .msbtn { display:flex; align-items:center; justify-content:center; gap:10px; width:100%; margin:18px 0 6px; padding:12px 14px; font-size:15px; font-weight:600; }
+  .msico { display:grid; grid-template-columns:9px 9px; gap:2px; } .msico i { width:9px; height:9px; display:block; }
+  .gor { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:12px; margin:14px 0 0; } .gor::before, .gor::after { content:""; flex:1; height:1px; background:var(--line); }
+  @media (max-width:480px) { .cloudbar { padding:6px 12px; } }
 </style>
+<script src="https://alcdn.msauth.net/browser/2.38.3/js/msal-browser.min.js"></script>
 </head>
 <body class="ro locked">
 <header class="top">
@@ -190,12 +199,19 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
       <hr>
       <button type="button" role="menuitem" id="bExport">Export Data <span class="muted small">(all data + files)</span></button>
       <button type="button" role="menuitem" id="bImport">Import Data</button>
+      <hr class="cl-only" hidden>
+      <button type="button" role="menuitem" id="bCloudRefresh" class="cl-only" hidden>Refresh from SharePoint</button>
+      <button type="button" role="menuitem" id="bCloudOut" class="cl-only" hidden>Sign out (Microsoft)</button>
     </div>
   </div>
 </header>
 <div class="unsaved" id="unsaved" role="status" hidden>
   <span>You have unsaved changes. <b>Export Data</b> to keep them – changes are not kept after you close this page.</span>
   <button type="button" class="btn sm" id="bExport2">Export Data</button>
+</div>
+<div class="cloudbar" id="cloudBar" hidden>
+  <span><span class="cdot" id="cDot"></span><span id="cText">SharePoint</span></span>
+  <span id="cUser"></span>
 </div>
 <main class="wrap" id="app"></main>
 <p class="foot">© RSI Automation (M) Sdn. Bhd. · Fabrication Checklist</p>
@@ -346,7 +362,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     for (const im of root.querySelectorAll('img[data-thumb]')) {
       const id = im.dataset.thumb;
       let url = thumbCache.get(id);
-      if (!url) { try { const b = await idb.get(id); if (b) { url = URL.createObjectURL(b); thumbCache.set(id, url); } } catch (e) {} }
+      if (!url) { try { const b = await getBlob(id); if (b) { url = URL.createObjectURL(b); thumbCache.set(id, url); } } catch (e) {} }
       if (url) im.src = url; else im.closest('.thumb')?.remove();
     }
   }
@@ -371,8 +387,8 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   let DB = { app: 'fab-checklist', version: 3, projects: [] };
   let unlocked = false, dirty = false;
   try { localStorage.removeItem(KEY); } catch (e) {}
-  function setDirty(v) { dirty = v; $('#unsaved').hidden = !v || !unlocked; }
-  function save() { if (unlocked) setDirty(true); }
+  function setDirty(v) { dirty = v; $('#unsaved').hidden = !v || !unlocked || cloud.on; }
+  function save() { if (!unlocked) return; setDirty(true); if (cloud.on) queueCloudSave(); }
   window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
   const findP = id => DB.projects.find(p => p.id === id);
 
@@ -649,8 +665,8 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     if (!download && isImg(doc)) return viewImage(doc);
     const w = inline ? window.open('', '_blank') : null;
     let blob;
-    try { blob = await idb.get(doc.id); } catch (e) {}
-    if (!blob) { if (w) w.close(); return toast('File not found. Import the latest data file.'); }
+    try { blob = await getBlob(doc.id); } catch (e) {}
+    if (!blob) { if (w) w.close(); return toast(cloud.on ? 'File not found in SharePoint.' : 'File not found. Import the latest data file.'); }
     const url = URL.createObjectURL(new Blob([blob], { type: doc.type || 'application/octet-stream' }));
     if (w) { w.location.href = url; }
     else { const a = document.createElement('a'); a.href = url; a.download = doc.name; document.body.appendChild(a); a.click(); a.remove(); }
@@ -658,7 +674,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   }
   async function viewImage(doc) {
     let url = thumbCache.get(doc.id);
-    if (!url) { try { const b = await idb.get(doc.id); if (b) { url = URL.createObjectURL(b); thumbCache.set(doc.id, url); } } catch (e) {} }
+    if (!url) { try { const b = await getBlob(doc.id); if (b) { url = URL.createObjectURL(b); thumbCache.set(doc.id, url); } } catch (e) {} }
     if (!url) return toast('File not found. Import the latest data file.');
     $('#imgView').src = url; $('#imgView').alt = doc.name; $('#imgName').textContent = doc.name;
     $('#imgDl').onclick = () => openPdf(doc, true);
@@ -687,7 +703,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     busy('Preparing export…', 'Packing data and files');
     for (const d of docs) {
       n++; $('#busyMsg').textContent = `Packing file ${n} of ${docs.length}: ${d.name}`;
-      try { const b = await idb.get(d.id); if (b) files[d.id] = await blobToDataUrl(b); else missing.push(d.name); } catch (e) { missing.push(d.name); }
+      try { const b = await getBlob(d.id); if (b) files[d.id] = await blobToDataUrl(b); else missing.push(d.name); } catch (e) { missing.push(d.name); }
     }
     const nItems = DB.projects.reduce((a, p) => a + p.categories.reduce((x, c) => x + c.items.length, 0), 0);
     const pack = { ...DB, exported_at: new Date().toISOString(), summary: { projects: DB.projects.length, items: nItems, files: Object.keys(files).length }, files };
@@ -773,6 +789,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
       if (ok < need) toast(`${need - ok} file(s) could not be loaded (missing or storage full).`);
       importSummary = { projects: d.projects.length, items: nItems, files: ok };
       DB = d; unlocked = true; document.body.classList.remove('locked'); setDirty(false);
+      if (cloud.on) { cloud.have = new Set(); save(); }
       loadedName = f.name; toast(`Loaded ${importSummary.projects} project(s), ${importSummary.items} item(s), ${importSummary.files} file(s)`); location.hash = '#/'; route();
     };
     r.readAsText(f);
@@ -788,7 +805,13 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
         <div class="gcard">
           <img src="${$('.rsilogo').src}" alt="RSI Automation" class="glogo">
           <h1>Fabrication Checklist</h1>
-          <p class="muted">Import the latest checklist data file to open the dashboard.</p>
+          <div id="gCloud" ${CLOUD_READY ? '' : 'hidden'}>
+            <p class="muted">Sign in with your RSI Microsoft account. Data is loaded from and saved straight to SharePoint.</p>
+            <button type="button" class="btn msbtn" id="gMs"><span class="msico" aria-hidden="true"><i style="background:#f25022"></i><i style="background:#7fba00"></i><i style="background:#00a4ef"></i><i style="background:#ffb900"></i></span>Sign in with Microsoft</button>
+            <p class="small err" id="gCloudMsg" aria-live="polite"></p>
+            <div class="gor">or open a data file (offline)</div>
+          </div>
+          <p class="muted" ${CLOUD_READY ? 'hidden' : ''}>Import the latest checklist data file to open the dashboard.</p>
           <div class="drop" id="gDrop" tabindex="0" role="button" aria-label="Choose data file">
             <div class="dropic" aria-hidden="true">⬆</div>
             <b>Choose data file</b>
@@ -804,6 +827,8 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
         </div>
       </div>`;
     const pick = () => { $('#fileIn').value = ''; $('#fileIn').click(); };
+    $('#gMs').addEventListener('click', cloudSignIn);
+    if (cloud.gateMsg) $('#gCloudMsg').textContent = cloud.gateMsg;
     const drop = $('#gDrop');
     drop.addEventListener('click', pick);
     drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
@@ -821,8 +846,202 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     idb.clear().catch(() => {});
     DB = { app: 'fab-checklist', version: 3, projects: [] }; unlocked = true; loadedName = '';
     document.body.classList.remove('locked'); setDirty(false); location.hash = '#/'; route();
+    if (cloud.on) { save(); toast('New blank checklist started – saving to SharePoint'); return; }
     toast('New blank checklist started – remember to Export Data to save it');
   }
+
+  // =====================================================================
+  // ---------- SharePoint / OneDrive live sync (Microsoft Graph) ----------
+  const CLOUD = {
+    CLIENT_ID:   'f76ad904-cb33-45f5-be28-9701b05d0a1d',   // Application (client) ID
+    TENANT_ID:   '5bc73be4-d923-4d02-855e-7f4ef66ba3a8',   // Directory (tenant) ID
+    FOLDER_LINK: 'https://rsia365.sharepoint.com/:f:/r/sites/RSIDatastation/Shared%20Documents/Forms/AllItems.aspx?id=%2Fsites%2FRSIDatastation%2FShared%20Documents%2F005%20Mechanical%20Drawing%2FFabrication%20Checklis&p=true&share=cgoeUMytF9NUTZlj%5F74MfnUHEgUDvhlDna83wNR7RjjMvHtZdg',   // <-- PASTE the SharePoint folder link here (folder > ... > Copy link)
+    DATA_FILE:   'FabricationData.json',
+    FILES_DIR:   'files',
+    POLL_SEC:    60,
+  };
+  // =====================================================================
+  const CLOUD_READY = !!(CLOUD.CLIENT_ID && window.msal && /^https:/.test(location.protocol));
+  const SCOPES = ['User.Read', 'Files.ReadWrite.All'];
+  const GRAPH = 'https://graph.microsoft.com/v1.0';
+  const cloud = { on: false, msal: null, account: null, drive: '', folder: '', etag: '', have: new Set(), saving: false, again: false, timer: 0, retry: 0, gateMsg: '', polling: false };
+
+  function cStat(kind, text) { $('#cloudBar').hidden = !cloud.on; $('#cDot').className = 'cdot ' + (kind || ''); $('#cText').textContent = text; }
+  async function token() {
+    const req = { scopes: SCOPES, account: cloud.account };
+    try { return (await cloud.msal.acquireTokenSilent(req)).accessToken; }
+    catch (e) { await cloud.msal.acquireTokenRedirect(req); throw new Error('redirect'); }
+  }
+  async function gx(path, opt = {}) {
+    const h = Object.assign({ Authorization: 'Bearer ' + await token() }, opt.headers || {});
+    return fetch(path.startsWith('http') ? path : GRAPH + path, Object.assign({}, opt, { headers: h }));
+  }
+  const enc = p => p.split('/').map(encodeURIComponent).join('/');
+  const itemPath = p => `/drives/${cloud.drive}/items/${cloud.folder}:/${enc(p)}:`;
+  const cloudName = d => d.id + '_' + String(d.name).replace(/[\\/:*?"<>|#%]+/g, '-').slice(0, 100);
+  const shareId = u => 'u!' + btoa(unescape(encodeURIComponent(u))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+
+  async function cloudInit() {
+    if (!CLOUD_READY) return false;
+    cloud.msal = new msal.PublicClientApplication({
+      auth: { clientId: CLOUD.CLIENT_ID, authority: 'https://login.microsoftonline.com/' + (CLOUD.TENANT_ID || 'organizations'),
+              redirectUri: location.origin + location.pathname, navigateToLoginRequestUrl: false },
+      cache: { cacheLocation: 'localStorage', storeAuthStateInCookie: true },
+    });
+    if (cloud.msal.initialize) await cloud.msal.initialize();
+    let r = null;
+    try { r = await cloud.msal.handleRedirectPromise(); } catch (e) { cloud.gateMsg = 'Microsoft sign-in failed: ' + (e.errorMessage || e.message || e); }
+    if (/^#(code|error|state)=/.test(location.hash)) history.replaceState(null, '', location.pathname + '#/');
+    cloud.account = (r && r.account) || cloud.msal.getAllAccounts()[0] || null;
+    return !!cloud.account;
+  }
+  function cloudSignIn() {
+    if (!CLOUD_READY || !cloud.msal) return toast('Sign-in is not ready – please refresh the page.');
+    cloud.msal.loginRedirect({ scopes: SCOPES, prompt: 'select_account' });
+  }
+  async function cloudOpen() {
+    if (!CLOUD.FOLDER_LINK) { cloud.gateMsg = 'Signed in, but the SharePoint folder link is not set in the page yet (FOLDER_LINK).'; renderGate(); return; }
+    busy('Connecting to SharePoint…', 'Finding the data folder');
+    try {
+      const r = await gx(`/shares/${shareId(CLOUD.FOLDER_LINK)}/driveItem?$select=id,name,parentReference,folder`);
+      if (!r.ok) throw new Error(r.status === 403 || r.status === 401 ? 'You do not have access to the SharePoint folder.' : r.status === 404 ? 'SharePoint folder not found – check FOLDER_LINK.' : 'SharePoint error ' + r.status);
+      const it = await r.json();
+      if (!it.folder) throw new Error('FOLDER_LINK must point to a folder, not a file.');
+      cloud.drive = it.parentReference.driveId; cloud.folder = it.id; cloud.on = true;
+      $('#cUser').innerHTML = `Signed in: <b>${esc(cloud.account.name || cloud.account.username)}</b> · ${esc(it.name)}`;
+      document.querySelectorAll('.cl-only').forEach(x => (x.hidden = false));
+      const ok = await cloudLoad(true);
+      unbusy(); startPolling();
+      if (!ok) { cloud.gateMsg = 'No checklist data in SharePoint yet. Admin: tap "Start new blank file", or import an existing data file to upload it.'; renderGate(); }
+    } catch (e) {
+      unbusy(); cloud.on = false; $('#cloudBar').hidden = true;
+      if (e.message !== 'redirect') { cloud.gateMsg = e.message || String(e); renderGate(); }
+    }
+  }
+  async function listCloudFiles() {
+    const have = new Set();
+    let url = GRAPH + itemPath(CLOUD.FILES_DIR) + '/children?$select=name&$top=999';
+    while (url) {
+      const r = await gx(url); if (r.status === 404) break; if (!r.ok) throw new Error('list ' + r.status);
+      const j = await r.json(); j.value.forEach(x => have.add(x.name.split('_')[0])); url = j['@odata.nextLink'];
+    }
+    return have;
+  }
+  async function cloudLoad(first) {
+    cStat('busy', 'Loading from SharePoint…');
+    const m = await gx(itemPath(CLOUD.DATA_FILE));
+    if (m.status === 404) { cloud.etag = ''; cStat('', 'No data in SharePoint yet'); return false; }
+    if (!m.ok) throw new Error('Could not read data from SharePoint (' + m.status + ').');
+    const meta = await m.json();
+    const txt = await (await fetch(meta['@microsoft.graph.downloadUrl'])).text();
+    const d = normalize(JSON.parse(txt));
+    if (!d) throw new Error(CLOUD.DATA_FILE + ' in SharePoint is not a valid checklist file.');
+    cloud.have = await listCloudFiles();
+    cloud.etag = meta.eTag;
+    const ids = new Set(d.projects.flatMap(p => p.categories.flatMap(c => c.items.flatMap(i => i.docs.map(x => x.id)))));
+    if (first) { thumbCache.forEach(u => URL.revokeObjectURL(u)); thumbCache.clear(); }
+    [...thumbCache.keys()].forEach(k => { if (!ids.has(k)) { URL.revokeObjectURL(thumbCache.get(k)); thumbCache.delete(k); } });
+    DB = d; unlocked = true; document.body.classList.remove('locked'); setDirty(false);
+    loadedName = CLOUD.DATA_FILE;
+    cStat('ok', 'Synced with SharePoint · ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
+    if (first && !/^#\/p\//.test(location.hash)) location.hash = '#/';
+    const y = window.scrollY; route(); window.scrollTo(0, y);
+    return true;
+  }
+  async function getBlob(id) {
+    let b = null; try { b = await idb.get(id); } catch (e) {}
+    if (b || !cloud.on) return b || null;
+    const d = allDocs().find(x => x.id === id); if (!d) return null;
+    const m = await gx(itemPath(CLOUD.FILES_DIR + '/' + cloudName(d)));
+    if (!m.ok) return null;
+    const meta = await m.json();
+    const r = await fetch(meta['@microsoft.graph.downloadUrl']); if (!r.ok) return null;
+    b = new Blob([await r.blob()], { type: d.type || 'application/octet-stream' });
+    try { await idb.put(id, b); } catch (e) {}
+    return b;
+  }
+  async function ensureFilesDir() {
+    const r = await gx(`/drives/${cloud.drive}/items/${cloud.folder}/children`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: CLOUD.FILES_DIR, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }) });
+    if (!r.ok && r.status !== 409) throw new Error('mkdir ' + r.status);
+  }
+  async function uploadBlob(path, blob) {
+    if (blob.size <= 4 * 1024 * 1024) {
+      const r = await gx(itemPath(path) + '/content', { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
+      if (!r.ok) throw new Error('upload ' + r.status); return;
+    }
+    const s = await gx(itemPath(path) + '/createUploadSession', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'replace' } }) });
+    if (!s.ok) throw new Error('session ' + s.status);
+    const { uploadUrl } = await s.json(), CH = 327680 * 16;
+    for (let o = 0; o < blob.size; o += CH) {
+      const end = Math.min(o + CH, blob.size);
+      const r = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Range': `bytes ${o}-${end - 1}/${blob.size}` }, body: blob.slice(o, end) });
+      if (!r.ok && r.status !== 202) throw new Error('chunk ' + r.status);
+    }
+  }
+  function queueCloudSave() { clearTimeout(cloud.timer); cStat('busy', 'Saving…'); cloud.timer = setTimeout(cloudSave, 1200); }
+  async function cloudSave() {
+    if (!cloud.on) return;
+    if (cloud.saving) { cloud.again = true; return; }
+    cloud.saving = true; cloud.again = false; clearTimeout(cloud.retry);
+    let conflictHit = false;
+    try {
+      const docs = allDocs().filter(d => !cloud.have.has(d.id));
+      if (docs.length) await ensureFilesDir();
+      let n = 0;
+      for (const d of docs) {
+        n++; cStat('busy', `Uploading file ${n} of ${docs.length}…`);
+        let b = null; try { b = await idb.get(d.id); } catch (e) {}
+        if (b) { await uploadBlob(CLOUD.FILES_DIR + '/' + cloudName(d), b); cloud.have.add(d.id); }
+      }
+      cStat('busy', 'Saving…');
+      const body = JSON.stringify({ ...DB, saved_at: new Date().toISOString(), saved_by: cloud.account.username });
+      const h = { 'Content-Type': 'application/json' };
+      if (cloud.etag) h['If-Match'] = cloud.etag;
+      const url = itemPath(CLOUD.DATA_FILE) + '/content' + (cloud.etag ? '' : '?@microsoft.graph.conflictBehavior=fail');
+      const r = await gx(url, { method: 'PUT', headers: h, body });
+      if (r.status === 412 || r.status === 409) { conflictHit = true; return; }
+      if (!r.ok) throw new Error('save ' + r.status);
+      cloud.etag = (await r.json()).eTag;
+      if (!cloud.again) { setDirty(false); cStat('ok', 'Saved to SharePoint · ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })); }
+    } catch (e) {
+      if (e.message === 'redirect') return;
+      cStat('bad', navigator.onLine ? 'Not saved – retrying…' : 'Offline – will save when connected');
+      cloud.retry = setTimeout(cloudSave, 15000);
+    } finally {
+      cloud.saving = false;
+      if (conflictHit) conflict();
+      else if (cloud.again) cloudSave();
+    }
+  }
+  async function conflict() {
+    cloud.again = false;
+    const keep = confirm('Someone else saved changes to the checklist while you were editing.\n\nOK = Load their latest version (your last change will be lost)\nCancel = Overwrite with your version');
+    if (keep) { try { await cloudLoad(false); toast('Loaded latest version from SharePoint'); } catch (e) { cStat('bad', 'Could not load latest'); } return; }
+    try { const m = await gx(itemPath(CLOUD.DATA_FILE) + '?$select=eTag'); cloud.etag = m.ok ? (await m.json()).eTag : ''; } catch (e) {}
+    cloudSave();
+  }
+  async function cloudCheck() {
+    if (!cloud.on || dirty || cloud.saving || document.hidden || document.querySelector('dialog[open]')) return;
+    try {
+      const m = await gx(itemPath(CLOUD.DATA_FILE) + '?$select=eTag');
+      if (m.ok && (await m.json()).eTag !== cloud.etag) { await cloudLoad(false); toast('Updated with latest changes'); }
+    } catch (e) {}
+  }
+  function startPolling() {
+    if (cloud.polling) return; cloud.polling = true;
+    setInterval(cloudCheck, Math.max(20, CLOUD.POLL_SEC) * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) cloudCheck(); });
+    window.addEventListener('online', () => { if (dirty) cloudSave(); });
+  }
+  $('#bCloudRefresh').addEventListener('click', async () => {
+    if (dirty) return toast('Saving your changes first – try again in a moment');
+    try { await cloudLoad(false); toast('Refreshed'); } catch (e) { toast('Could not refresh'); }
+  });
+  $('#bCloudOut').addEventListener('click', () => {
+    if (dirty && !confirm('Changes are still saving. Sign out anyway?')) return;
+    dirty = false; cloud.msal.logoutRedirect({ account: cloud.account, postLogoutRedirectUri: location.origin + location.pathname });
+  });
 
   // ---------- Router ----------
   function route() {
@@ -834,6 +1053,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   window.addEventListener('hashchange', () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); setMenu(false); route(); window.scrollTo(0, 0); });
   applyMode();
   route();
+  cloudInit().then(signed => { if (signed) cloudOpen(); else if (CLOUD_READY) route(); }).catch(e => { cloud.gateMsg = 'Sign-in error: ' + (e.message || e); route(); });
 })();
 </script>
 </body>
