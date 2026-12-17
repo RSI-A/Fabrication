@@ -881,6 +881,25 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   const cloudName = d => d.id + '_' + String(d.name).replace(/[\\/:*?"<>|#%]+/g, '-').slice(0, 100);
   const shareId = u => 'u!' + btoa(unescape(encodeURIComponent(u))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
 
+  // Possible ways to reach the folder: direct folder URL (built from the link's ?id=) and the link itself.
+  function folderUrls() {
+    const out = [];
+    try {
+      const u = new URL(CLOUD.FOLDER_LINK), id = u.searchParams.get('id');
+      if (id) out.push(u.origin + id.split('/').map(encodeURIComponent).join('/'));
+    } catch (e) {}
+    out.push(CLOUD.FOLDER_LINK);
+    return [...new Set(out)];
+  }
+  // Newest .json/.txt checklist file in the folder (used when FabricationData.json does not exist yet).
+  async function newestDataFile() {
+    const r = await gx(`/drives/${cloud.drive}/items/${cloud.folder}/children?$select=name,lastModifiedDateTime,file&$top=500`);
+    if (!r.ok) return null;
+    const list = (await r.json()).value.filter(x => x.file && /\.(json|txt)$/i.test(x.name) && x.name !== CLOUD.DATA_FILE);
+    list.sort((a, b) => String(b.lastModifiedDateTime).localeCompare(String(a.lastModifiedDateTime)));
+    return list[0] ? list[0].name : null;
+  }
+
   async function cloudInit() {
     if (!CLOUD_READY) return false;
     cloud.msal = new msal.PublicClientApplication({
@@ -903,8 +922,12 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     if (!CLOUD.FOLDER_LINK) { cloud.gateMsg = 'Signed in, but the SharePoint folder link is not set in the page yet (FOLDER_LINK).'; renderGate(); return; }
     busy('Connecting to SharePoint…', 'Finding the data folder');
     try {
-      const r = await gx(`/shares/${shareId(CLOUD.FOLDER_LINK)}/driveItem?$select=id,name,parentReference,folder`);
-      if (!r.ok) throw new Error(r.status === 403 || r.status === 401 ? 'You do not have access to the SharePoint folder.' : r.status === 404 ? 'SharePoint folder not found – check FOLDER_LINK.' : 'SharePoint error ' + r.status);
+      let r = null;
+      for (const u of folderUrls()) {
+        r = await gx(`/shares/${shareId(u)}/driveItem?$select=id,name,parentReference,folder`);
+        if (r.ok) break;
+      }
+      if (!r || !r.ok) throw new Error(r && (r.status === 403 || r.status === 401) ? 'You do not have access to the SharePoint folder.' : r && r.status === 404 ? 'SharePoint folder not found – check FOLDER_LINK.' : 'SharePoint error ' + (r ? r.status : ''));
       const it = await r.json();
       if (!it.folder) throw new Error('FOLDER_LINK must point to a folder, not a file.');
       cloud.drive = it.parentReference.driveId; cloud.folder = it.id; cloud.on = true;
@@ -929,20 +952,44 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   }
   async function cloudLoad(first) {
     cStat('busy', 'Loading from SharePoint…');
-    const m = await gx(itemPath(CLOUD.DATA_FILE));
-    if (m.status === 404) { cloud.etag = ''; cStat('', 'No data in SharePoint yet'); return false; }
+    let src = CLOUD.DATA_FILE, adopted = false;
+    let m = await gx(itemPath(src));
+    if (m.status === 404) {
+      const alt = first ? await newestDataFile() : null;
+      if (!alt) { cloud.etag = ''; cStat('', 'No data in SharePoint yet'); return false; }
+      src = alt; adopted = true;
+      if ($('#dlgBusy').open) $('#busyMsg').textContent = 'Opening ' + alt;
+      m = await gx(itemPath(src));
+    }
     if (!m.ok) throw new Error('Could not read data from SharePoint (' + m.status + ').');
     const meta = await m.json();
     const txt = await (await fetch(meta['@microsoft.graph.downloadUrl'])).text();
-    const d = normalize(JSON.parse(txt));
-    if (!d) throw new Error(CLOUD.DATA_FILE + ' in SharePoint is not a valid checklist file.');
+    let raw = null; try { raw = JSON.parse(txt); } catch (e) {}
+    const d = normalize(raw);
+    if (!d) throw new Error(src + ' in SharePoint is not a valid checklist file.');
     cloud.have = await listCloudFiles();
-    cloud.etag = meta.eTag;
+    cloud.etag = adopted ? '' : meta.eTag;
+    // Exported files carry drawings/photos inside the JSON: unpack them so they get uploaded to the "files" folder.
+    const packed = raw.files && typeof raw.files === 'object' ? Object.entries(raw.files) : [];
+    const typeOf = {}; d.projects.forEach(p => p.categories.forEach(c => c.items.forEach(i => i.docs.forEach(x => (typeOf[x.id] = x.type)))));
+    let unpacked = 0, n = 0;
+    for (const [id, u] of packed) {
+      n++; if ($('#dlgBusy').open) $('#busyMsg').textContent = `Unpacking file ${n} of ${packed.length}`;
+      if (cloud.have.has(id) || !typeOf[id]) continue;
+      try { const b = dataUrlToBlob(u, typeOf[id]); if (b) { await idb.put(id, b); unpacked++; } } catch (e) {}
+    }
     const ids = new Set(d.projects.flatMap(p => p.categories.flatMap(c => c.items.flatMap(i => i.docs.map(x => x.id)))));
     if (first) { thumbCache.forEach(u => URL.revokeObjectURL(u)); thumbCache.clear(); }
     [...thumbCache.keys()].forEach(k => { if (!ids.has(k)) { URL.revokeObjectURL(thumbCache.get(k)); thumbCache.delete(k); } });
     DB = d; unlocked = true; document.body.classList.remove('locked'); setDirty(false);
     loadedName = CLOUD.DATA_FILE;
+    if (adopted || unpacked) {
+      // Create / clean up the live file FabricationData.json (drawings go to the "files" folder).
+      save();
+      toast(adopted ? `Loaded "${src}" – now saving as ${CLOUD.DATA_FILE}` : 'Uploading drawings to SharePoint…');
+      const y = window.scrollY; if (first && !/^#\/p\//.test(location.hash)) location.hash = '#/'; route(); window.scrollTo(0, y);
+      return true;
+    }
     cStat('ok', 'Synced with SharePoint · ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
     if (first && !/^#\/p\//.test(location.hash)) location.hash = '#/';
     const y = window.scrollY; route(); window.scrollTo(0, y);
