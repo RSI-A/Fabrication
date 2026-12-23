@@ -142,6 +142,13 @@ select.st-pending { color:#4b5565; background:#f1f3f6; } select.st-progress { co
 dialog { border:0; border-top:4px solid var(--pri); border-radius:6px; padding:22px; width:min(500px, calc(100vw - 24px)); max-height:90vh; overflow-y:auto; background:#fff; color:var(--text); box-shadow:0 20px 50px rgba(16,24,40,.25); }
 dialog h2 { font-size:17px; text-transform:none; letter-spacing:0; color:var(--text); }
 dialog::backdrop { background:rgba(16,24,40,.45); }
+.loglist { list-style:none; margin:12px 0 0; padding:0; }
+.loglist li { border-top:1px solid var(--line2, #eef1f6); padding:10px 0; font-size:13px; }
+.loglist li.new { background:#f3f8ff; margin:0 -10px; padding:10px; }
+.loglist .lh { display:flex; justify-content:space-between; gap:8px; font-size:12px; color:var(--muted); margin-bottom:4px; }
+.loglist .lh b { color:var(--text); }
+.loglist ul { margin:0; padding-left:18px; } .loglist ul li { border:0; padding:1px 0; background:none; margin:0; }
+.newdot { display:inline-block; min-width:18px; padding:0 5px; border-radius:9px; background:#c62828; color:#fff; font-size:11px; font-weight:700; text-align:center; margin-left:6px; }
 .lbl { display:block; font-size:12px; font-weight:600; color:#3d4757; margin:12px 0 4px; }
 .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
 .mode { font-size:11px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; padding:3px 8px; border-radius:3px; background:#e9f6ef; color:var(--ok); border:1px solid #c6e7d3; }
@@ -263,6 +270,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
       <button type="button" role="menuitem" id="bExport">Export Data <span class="muted small">(all data + files)</span></button>
       <button type="button" role="menuitem" id="bImport">Import Data</button>
       <hr class="cl-only" hidden>
+      <button type="button" role="menuitem" id="bLog" class="cl-only" hidden>Recent changes <span class="newdot" id="logDot" hidden></span></button>
       <button type="button" role="menuitem" id="bCloudRefresh" class="cl-only" hidden>Refresh from SharePoint</button>
       <button type="button" role="menuitem" id="bCloudOut" class="cl-only" hidden>Sign out (Microsoft)</button>
     </div>
@@ -356,6 +364,12 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     </div>
   </form>
 </dialog>
+<dialog id="dlgLog" aria-labelledby="logTitle">
+  <h2 id="logTitle">Recent changes</h2>
+  <p class="muted small" style="margin:4px 0 0">Latest 50 updates. Highlighted = new since your last visit.</p>
+  <ul class="loglist" id="logList"></ul>
+  <div class="row" style="justify-content:flex-end;margin-top:10px"><button type="button" class="btn" data-close>Close</button></div>
+</dialog>
 <dialog id="dlgBusy" aria-labelledby="busyTitle"><h2 id="busyTitle">Working…</h2><div class="spin" aria-hidden="true"></div><p class="muted small" id="busyMsg" aria-live="polite"></p></dialog>
 <dialog id="dlgRep" aria-labelledby="repTitle"><h2 id="repTitle"></h2><div id="repBody"></div><div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" class="btn" data-close>OK</button></div></dialog>
 <dialog id="dlgImg" class="imgdlg" aria-labelledby="imgName"><div class="row" style="justify-content:space-between;margin-bottom:10px"><b id="imgName" style="word-break:break-all"></b><div class="row"><button type="button" class="btn ghost sm" id="imgDl">Download</button><button type="button" class="btn sm" data-close>Close</button></div></div><img id="imgView" alt=""></dialog>
@@ -444,10 +458,13 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
       categories: (Array.isArray(p.categories) ? p.categories : []).filter(c => c && c.name).map(c => ({
         id: String(c.id || uid()), name: clean(c.name, 80), items: (Array.isArray(c.items) ? c.items : []).filter(i => i && i.text).map(normItem),
       })),
+    })), log: (Array.isArray(d.log) ? d.log : []).filter(e => e && e.t && Array.isArray(e.lines)).slice(-LOG_MAX).map(e => ({
+      t: String(e.t), by: clean(e.by, 120), name: clean(e.name, 120), lines: e.lines.slice(0, 40).map(x => clean(x, 300)),
     })) };
   }
   // Data lives only for this visit: user must import the data file every time the page is opened.
-  let DB = { app: 'fab-checklist', version: 3, projects: [] };
+  const LOG_MAX = 200;
+  let DB = { app: 'fab-checklist', version: 3, projects: [], log: [] };
   let unlocked = false, dirty = false;
   try { localStorage.removeItem(KEY); } catch (e) {}
   function setDirty(v) { dirty = v; $('#unsaved').hidden = !v || !unlocked || cloud.on; }
@@ -920,6 +937,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     TENANT_ID:   '5bc73be4-d923-4d02-855e-7f4ef66ba3a8',   // Directory (tenant) ID
     FOLDER_LINK: 'https://rsia365.sharepoint.com/:f:/r/sites/RSIDatastation/Shared%20Documents/Forms/AllItems.aspx?id=%2Fsites%2FRSIDatastation%2FShared%20Documents%2F005%20Mechanical%20Drawing%2FFabrication%20Checklis&p=true&share=cgoeUMytF9NUTZlj%5F74MfnUHEgUDvhlDna83wNR7RjjMvHtZdg',   // <-- PASTE the SharePoint folder link here (folder > ... > Copy link)
     DATA_FILE:   'FabricationData.json',
+    ALERT_FILE:  'LatestUpdate.txt',   // Power Automate watches this file and posts to Teams
     FILES_DIR:   'files',
     POLL_SEC:    60,
   };
@@ -1046,6 +1064,9 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     [...thumbCache.keys()].forEach(k => { if (!ids.has(k)) { URL.revokeObjectURL(thumbCache.get(k)); thumbCache.delete(k); } });
     DB = d; unlocked = true; document.body.classList.remove('locked'); setDirty(false);
     loadedName = CLOUD.DATA_FILE;
+    cloud.snap = adopted ? null : clone({ ...DB, log: [] });
+    updateLogDot();
+    if (first && !adopted) { const n = newCount(); if (n) setTimeout(() => toast(`${n} update${n > 1 ? 's' : ''} since your last visit – Menu › Recent changes`), 900); }
     if (adopted || unpacked) {
       // Create / clean up the live file FabricationData.json (drawings go to the "files" folder).
       save();
@@ -1090,6 +1111,67 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
     }
   }
   function queueCloudSave() { clearTimeout(cloud.timer); cStat('busy', 'Saving…'); cloud.timer = setTimeout(cloudSave, 1200); }
+  // ---------- Change tracking + Teams alert file ----------
+  const clone = o => JSON.parse(JSON.stringify(o));
+  function flatten(db) {
+    const P = new Map(), C = new Map(), I = new Map();
+    (db.projects || []).forEach(p => {
+      P.set(p.id, { name: p.name });
+      (p.categories || []).forEach(c => {
+        C.set(c.id, { name: c.name, path: p.name });
+        (c.items || []).forEach(i => I.set(i.id, { i, path: `${p.name} › ${c.name}` }));
+      });
+    });
+    return { P, C, I };
+  }
+  const shortTxt = (v, n = 60) => { v = String(v || '').replace(/\s+/g, ' ').trim(); return v.length > n ? v.slice(0, n - 1) + '…' : v; };
+  const dueTxt = d => d ? fmtDate(d) : 'none';
+  function diffDB(a, b) {
+    if (!a) return [];
+    const A = flatten(a), B = flatten(b), out = [];
+    B.P.forEach((p, id) => { if (!A.P.has(id)) out.push(`New project: ${p.name}`); });
+    A.P.forEach((p, id) => { if (!B.P.has(id)) out.push(`Deleted project: ${p.name}`); });
+    B.C.forEach((c, id) => { if (!A.C.has(id) && [...A.P.values()].some(x => x.name === c.path)) out.push(`${c.path}: new category ${c.name}`); });
+    A.C.forEach((c, id) => { if (!B.C.has(id) && [...B.P.values()].some(x => x.name === c.path)) out.push(`${c.path}: deleted category ${c.name}`); });
+    B.I.forEach(({ i, path }, id) => {
+      const o = A.I.get(id);
+      if (!o) { out.push(`${path}: new item "${shortTxt(i.text)}" (${STATUS[i.status]}${i.due ? ', due ' + fmtDate(i.due) : ''})`); return; }
+      const x = o.i, nm = shortTxt(i.text), ch = [];
+      if (x.text !== i.text) ch.push(`renamed from "${shortTxt(x.text)}"`);
+      if (x.status !== i.status) ch.push(`status ${STATUS[x.status]} → ${STATUS[i.status]}`);
+      if (x.due !== i.due) ch.push(`due date ${dueTxt(x.due)} → ${dueTxt(i.due)}`);
+      if (x.qty !== i.qty) ch.push(`qty ${x.qty || '-'} → ${i.qty || '-'}`);
+      if (x.fabricator !== i.fabricator) ch.push(`fabricator → ${i.fabricator || '-'}`);
+      if (x.remark !== i.remark) ch.push(`remark: "${shortTxt(i.remark, 80) || '(cleared)'}"`);
+      const xd = new Set(x.docs.map(d => d.id)), nd = i.docs.filter(d => !xd.has(d.id)).length, rd = x.docs.filter(d => !i.docs.some(y => y.id === d.id)).length;
+      if (nd) ch.push(`${nd} file${nd > 1 ? 's' : ''} added`);
+      if (rd) ch.push(`${rd} file${rd > 1 ? 's' : ''} removed`);
+      if (ch.length) out.push(`${path} › ${nm}: ${ch.join('; ')}`);
+    });
+    A.I.forEach(({ i, path }, id) => { if (!B.I.has(id) && [...B.C.values()].some(c => `${c.path} › ${c.name}` === path)) out.push(`${path}: deleted item "${shortTxt(i.text)}"`); });
+    return out.slice(0, 40);
+  }
+  async function writeAlert(entry) {
+    const when = new Date(entry.t).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const txt = `🔔 Fabrication Checklist – ${entry.name || entry.by} updated (${when})\n` +
+      entry.lines.map(l => '• ' + l).join('\n') + `\nOpen: ${location.origin + location.pathname}`;
+    try { await gx(itemPath(CLOUD.ALERT_FILE) + '/content', { method: 'PUT', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: txt }); } catch (e) {}
+  }
+  const seenKey = () => 'fabSeen:' + (cloud.account ? cloud.account.username : '');
+  const lastSeen = () => { try { return localStorage.getItem(seenKey()) || ''; } catch (e) { return ''; } };
+  const newCount = () => { const me = cloud.account && cloud.account.username, ls = lastSeen(); return (DB.log || []).filter(e => e.by !== me && e.t > ls).length; };
+  function updateLogDot() { const n = newCount(); $('#logDot').hidden = !n; $('#logDot').textContent = n > 9 ? '9+' : String(n); }
+  $('#bLog').addEventListener('click', () => {
+    const ls = lastSeen(), me = cloud.account && cloud.account.username;
+    const list = (DB.log || []).slice(-50).reverse();
+    $('#logList').innerHTML = list.length ? list.map(e => `<li class="${e.by !== me && e.t > ls ? 'new' : ''}">
+        <div class="lh"><b>${esc(e.name || e.by)}</b><span>${esc(new Date(e.t).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }))}</span></div>
+        <ul>${e.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul></li>`).join('') : '<li class="muted">No changes recorded yet.</li>';
+    $('#dlgLog').showModal();
+    try { localStorage.setItem(seenKey(), new Date().toISOString()); } catch (e) {}
+    updateLogDot();
+  });
+
   async function cloudSave() {
     if (!cloud.on) return;
     if (cloud.saving) { cloud.again = true; return; }
@@ -1105,16 +1187,27 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
         if (b) { await uploadBlob(CLOUD.FILES_DIR + '/' + cloudName(d), b); cloud.have.add(d.id); }
       }
       cStat('busy', 'Saving…');
+      const lines = diffDB(cloud.snap, DB);
+      let entry = null;
+      if (lines.length) {
+        entry = { t: new Date().toISOString(), by: cloud.account.username, name: cloud.account.name || cloud.account.username, lines };
+        DB.log = (DB.log || []).concat(entry).slice(-LOG_MAX);
+      }
+      cloud.pendingEntry = entry;
+      const snapNow = clone({ ...DB, log: [] });
       const body = JSON.stringify({ ...DB, saved_at: new Date().toISOString(), saved_by: cloud.account.username });
       const h = { 'Content-Type': 'application/json' };
       if (cloud.etag) h['If-Match'] = cloud.etag;
       const url = itemPath(CLOUD.DATA_FILE) + '/content' + (cloud.etag ? '' : '?@microsoft.graph.conflictBehavior=fail');
       const r = await gx(url, { method: 'PUT', headers: h, body });
-      if (r.status === 412 || r.status === 409) { conflictHit = true; return; }
+      if (r.status === 412 || r.status === 409) { if (entry) DB.log.pop(); cloud.pendingEntry = null; conflictHit = true; return; }
       if (!r.ok) throw new Error('save ' + r.status);
       cloud.etag = (await r.json()).eTag;
+      cloud.snap = snapNow; cloud.pendingEntry = null;
+      if (entry) writeAlert(entry);
       if (!cloud.again) { setDirty(false); cStat('ok', 'Saved to SharePoint · ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })); }
     } catch (e) {
+      if (cloud.pendingEntry) { const k = DB.log.lastIndexOf(cloud.pendingEntry); if (k >= 0) DB.log.splice(k, 1); cloud.pendingEntry = null; }
       if (e.message === 'redirect') return;
       cStat('bad', navigator.onLine ? 'Not saved – retrying…' : 'Offline – will save when connected');
       cloud.retry = setTimeout(cloudSave, 15000);
