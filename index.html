@@ -1116,39 +1116,38 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   function flatten(db) {
     const P = new Map(), C = new Map(), I = new Map();
     (db.projects || []).forEach(p => {
-      P.set(p.id, { name: p.name });
+      const cust = p.customer || p.name;
+      P.set(p.id, { name: p.name, cust });
       (p.categories || []).forEach(c => {
-        C.set(c.id, { name: c.name, path: p.name });
-        (c.items || []).forEach(i => I.set(i.id, { i, path: `${p.name} › ${c.name}` }));
+        C.set(c.id, { name: c.name, pid: p.id, cust });
+        (c.items || []).forEach(i => I.set(i.id, { i, cid: c.id, cust }));
       });
     });
     return { P, C, I };
   }
   const shortTxt = (v, n = 60) => { v = String(v || '').replace(/\s+/g, ' ').trim(); return v.length > n ? v.slice(0, n - 1) + '…' : v; };
-  const dueTxt = d => d ? fmtDate(d) : 'none';
   function diffDB(a, b) {
     if (!a) return [];
     const A = flatten(a), B = flatten(b), out = [];
-    B.P.forEach((p, id) => { if (!A.P.has(id)) out.push(`New project: ${p.name}`); });
-    A.P.forEach((p, id) => { if (!B.P.has(id)) out.push(`Deleted project: ${p.name}`); });
-    B.C.forEach((c, id) => { if (!A.C.has(id) && [...A.P.values()].some(x => x.name === c.path)) out.push(`${c.path}: new category ${c.name}`); });
-    A.C.forEach((c, id) => { if (!B.C.has(id) && [...B.P.values()].some(x => x.name === c.path)) out.push(`${c.path}: deleted category ${c.name}`); });
-    B.I.forEach(({ i, path }, id) => {
-      const o = A.I.get(id);
-      if (!o) { out.push(`${path}: new item "${shortTxt(i.text)}" (${STATUS[i.status]}${i.due ? ', due ' + fmtDate(i.due) : ''})`); return; }
-      const x = o.i, nm = shortTxt(i.text), ch = [];
-      if (x.text !== i.text) ch.push(`renamed from "${shortTxt(x.text)}"`);
-      if (x.status !== i.status) ch.push(`status ${STATUS[x.status]} → ${STATUS[i.status]}`);
-      if (x.due !== i.due) ch.push(`due date ${dueTxt(x.due)} → ${dueTxt(i.due)}`);
-      if (x.qty !== i.qty) ch.push(`qty ${x.qty || '-'} → ${i.qty || '-'}`);
-      if (x.fabricator !== i.fabricator) ch.push(`fabricator → ${i.fabricator || '-'}`);
-      if (x.remark !== i.remark) ch.push(`remark: "${shortTxt(i.remark, 80) || '(cleared)'}"`);
+    B.P.forEach((p, id) => { if (!A.P.has(id)) out.push(`${p.cust} › ${p.name} > New project`); });
+    A.P.forEach((p, id) => { if (!B.P.has(id)) out.push(`${p.cust} › ${p.name} > Project deleted`); });
+    B.C.forEach((c, id) => { if (!A.C.has(id) && A.P.has(c.pid)) out.push(`${c.cust} › ${c.name} > New category`); });
+    A.C.forEach((c, id) => { if (!B.C.has(id) && B.P.has(c.pid)) out.push(`${c.cust} › ${c.name} > Category deleted`); });
+    B.I.forEach(({ i, cust }, id) => {
+      const o = A.I.get(id), nm = shortTxt(i.text);
+      if (!o) { out.push(`${cust} › ${nm} > Add new`); return; }
+      const x = o.i, ex = [];
+      if (x.text !== i.text) ex.push('renamed');
+      if (x.due !== i.due) ex.push('due date updated');
+      if (x.qty !== i.qty) ex.push('qty updated');
+      if (x.fabricator !== i.fabricator) ex.push('fabricator updated');
+      if (x.remark !== i.remark) ex.push('remark updated');
       const xd = new Set(x.docs.map(d => d.id)), nd = i.docs.filter(d => !xd.has(d.id)).length, rd = x.docs.filter(d => !i.docs.some(y => y.id === d.id)).length;
-      if (nd) ch.push(`${nd} file${nd > 1 ? 's' : ''} added`);
-      if (rd) ch.push(`${rd} file${rd > 1 ? 's' : ''} removed`);
-      if (ch.length) out.push(`${path} › ${nm}: ${ch.join('; ')}`);
+      if (nd) ex.push(`${nd} file${nd > 1 ? 's' : ''} added`);
+      if (rd) ex.push(`${rd} file${rd > 1 ? 's' : ''} removed`);
+      if (x.status !== i.status || ex.length) out.push(`${cust} › ${nm} > ${STATUS[i.status]}${ex.length ? ` (${ex.join(', ')})` : ''}`);
     });
-    A.I.forEach(({ i, path }, id) => { if (!B.I.has(id) && [...B.C.values()].some(c => `${c.path} › ${c.name}` === path)) out.push(`${path}: deleted item "${shortTxt(i.text)}"`); });
+    A.I.forEach(({ i, cid, cust }, id) => { if (!B.I.has(id) && B.C.has(cid)) out.push(`${cust} › ${shortTxt(i.text)} > Deleted`); });
     return out.slice(0, 40);
   }
   async function writeAlert(entry) {
