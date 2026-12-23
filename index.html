@@ -79,6 +79,9 @@ input:disabled, textarea:disabled { background:var(--soft); color:var(--muted); 
 .s-progress { background:#fff6e6; color:var(--warn); border-color:#f6dfb3; }
 .s-done { background:#e9f6ef; color:var(--ok); border-color:#c6e7d3; }
 .s-late { background:#fdecec; color:var(--bad); border-color:#f5c7c7; }
+  .s-revise { background:#fdecec; color:#c62828; border-color:#f5c7c7; }
+  select.st-revise { color:#c62828; border-color:#e7a3a3; background:#fdecec; }
+
 .cat-head { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; padding-bottom:12px; border-bottom:2px solid var(--pri-l); }
 .empty { color:var(--muted); text-align:center; padding:22px 8px; }
 
@@ -320,7 +323,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
       <div><label class="lbl" for="iQty">Quantity</label><input id="iQty" maxlength="20" placeholder="e.g. 2 pcs"></div>
     </div>
     <label class="lbl" for="iStat">Status</label>
-    <select id="iStat"><option value="pending">Pending</option><option value="progress">In Progress</option><option value="done">Done</option></select>
+    <select id="iStat"><option value="pending">Pending</option><option value="progress">In Progress</option><option value="revise">Revise</option><option value="done">Done</option></select>
     <label class="lbl" for="iFab">Fabricator name</label><input id="iFab" maxlength="80" list="fabList" placeholder="e.g. ABC Engineering"><datalist id="fabList"></datalist>
     <label class="lbl" for="iRem">Remark</label><textarea id="iRem" maxlength="500" placeholder="Latest update / notes"></textarea>
     <div id="iDocBox">
@@ -362,7 +365,7 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
 'use strict';
 (() => {
   const KEY = 'fabchecklist_v2';
-  const STATUS = { pending: 'Pending', progress: 'In Progress', done: 'Done' };
+  const STATUS = { pending: 'Pending', progress: 'In Progress', revise: 'Revise', done: 'Done' };
   const MAX_FILE = 25 * 1024 * 1024;
   const $ = (s, el = document) => el.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
@@ -478,9 +481,9 @@ body.locked .menuwrap, body.locked .foot { display:none !important; }
   // ---------- Summary helpers ----------
   const isLate = i => i.due && i.status !== 'done' && i.due < todayStr();
   const counts = items => {
-    const c = { pending: 0, progress: 0, done: 0 }; items.forEach(i => c[i.status]++);
+    const c = { pending: 0, progress: 0, revise: 0, done: 0 }; items.forEach(i => c[i.status]++);
     const late = items.filter(isLate).length;
-    return `<span class="badge s-pending">Pending ${c.pending}</span><span class="badge s-progress">In Progress ${c.progress}</span><span class="badge s-done">Done ${c.done}</span>${late ? `<span class="badge s-late">Overdue ${late}</span>` : ''}`;
+    return `<span class="badge s-pending">Pending ${c.pending}</span><span class="badge s-progress">In Progress ${c.progress}</span><span class="badge s-revise">Revise ${c.revise}</span><span class="badge s-done">Done ${c.done}</span>${late ? `<span class="badge s-late">Overdue ${late}</span>` : ''}`;
   };
   function dateCell(i) {
     if (!i.due) return '<span class="dash">—</span>';
